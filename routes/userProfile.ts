@@ -21,6 +21,46 @@ function favicon () {
   return utils.extractFilename(config.get('application.favicon'))
 }
 
+function parseSafeStringLiteral (str: string): string | null {
+  if (str.length < 2) return null
+  const quote = str[0]
+  if (quote !== "'" && quote !== '"' && quote !== '`') return null
+  if (str[str.length - 1] !== quote) return null
+
+  let result = ''
+  let escaped = false
+
+  for (let i = 1; i < str.length - 1; i++) {
+    const char = str[i]
+    if (escaped) {
+      if (char === 'n') result += '\n'
+      else if (char === 'r') result += '\r'
+      else if (char === 't') result += '\t'
+      else if (char === 'b') result += '\b'
+      else if (char === 'f') result += '\f'
+      else result += char
+      escaped = false
+    } else if (char === '\\') {
+      escaped = true
+    } else if (char === quote) {
+      // Unescaped quote of the same type inside the string.
+      // This is not a single safe string literal.
+      return null
+    } else {
+      result += char
+    }
+  }
+
+  if (escaped) return null
+
+  // Prevent any template interpolation sequence that could trigger SSTI in Pug
+  if (result.includes('#{') || result.includes('!{')) {
+    return null
+  }
+
+  return result
+}
+
 export function getUserProfile () {
   return async (req: Request, res: Response, next: NextFunction) => {
     let template: string
@@ -58,12 +98,16 @@ export function getUserProfile () {
         if (!code) {
           throw new Error('Username is null')
         }
-        username = eval(code) // eslint-disable-line no-eval
+        const parsed = parseSafeStringLiteral(code)
+        if (parsed === null) {
+          throw new Error('Invalid or unsafe template expression')
+        }
+        username = parsed
       } catch (err) {
-        username = '\\' + username
+        username = '\\\\' + username
       }
     } else {
-      username = '\\' + username
+      username = '\\\\' + username
     }
 
     const themeKey = config.get<string>('application.theme') as keyof typeof themes
